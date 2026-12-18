@@ -2,6 +2,7 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; worker-src 'self'; manifest-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1f5fbf">
 <link rel="manifest" href="manifest.json">
@@ -100,6 +101,9 @@ table.t tr.total td{font-weight:700;border-top:2px solid var(--line)}
 .toast.show{opacity:1}
 .empty{text-align:center;color:var(--ink2);padding:24px 8px}
 .hidden{display:none!important}
+#lock{position:fixed;inset:0;z-index:50;background:var(--bg);display:flex;align-items:center;justify-content:center;padding:24px}
+#lock .lockbox{width:100%;max-width:360px;text-align:center}
+#lock h2{margin:12px 0 6px}
 .seg{display:flex;background:var(--bg);border-radius:9px;padding:3px;gap:3px;margin-top:10px}
 .seg button{flex:1;border:0;background:none;color:var(--ink2);font:inherit;font-size:13.5px;padding:8px 4px;border-radius:7px}
 .seg button.on{background:var(--card);color:var(--ink);font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.15)}
@@ -119,6 +123,16 @@ table.t tr.total td{font-weight:700;border-top:2px solid var(--line)}
 </nav>
 <div class="modal" id="modal"><div class="sheet" id="sheet"></div></div>
 <div class="toast" id="toast"></div>
+<div id="lock" class="hidden">
+  <div class="lockbox">
+    <div style="font-size:56px;line-height:1">🔒</div>
+    <h2>인니 배당 기록</h2>
+    <p class="muted small">지문(또는 폰 화면 잠금)으로 열어 주세요.</p>
+    <button class="btn primary block" id="lockOpen" style="font-size:17px;padding:14px">👆 지문으로 열기</button>
+    <div id="lockMsg" class="small" style="min-height:20px;color:var(--warn)"></div>
+    <button class="btn block" id="lockReset" style="margin-top:18px;font-size:13px">지문이 계속 안 되나요? 잠금 다시 등록하기</button>
+  </div>
+</div>
 <input type="file" id="fileSchedule" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden">
 <input type="file" id="fileBackup" accept=".json,application/json" class="hidden">
 <input type="file" id="fileHold" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden">
@@ -173,6 +187,8 @@ function isReceived(s){ return db.records.some(r => r.sk === schedKey(s) || (!r.
 function lastRecord(code){ return db.records.filter(r => r.code === code).sort((a,b)=> b.payDate.localeCompare(a.payDate))[0]; }
 function nameFor(code){ const r = lastRecord(code); if(r && r.name) return r.name; const s = db.schedule.find(x => x.code === code && x.name); if(s) return s.name; const h = (db.holdings||[]).find(x => x.code === code && x.name); return h ? h.name : ''; }
 // 보유 수량 (폰에 저장된 보유 종목 기준)
+const pct = x => (x*100).toLocaleString('id-ID', {minimumFractionDigits:1, maximumFractionDigits:1}) + '%';
+const sgn = x => x < 0 ? '-' : (x > 0 ? '+' : '');
 function holdQty(code){ const h = (db.holdings||[]).find(x => x.code === code); return h ? h.shares : 0; }
 // 예상 배당: 보유 수량 × 주당배당금 (세전, 세금 계산 안 함)
 function expItems(year){
@@ -192,6 +208,7 @@ const state = { recYear:'all', recQuery:'', sumYear:String(new Date().getFullYea
 $('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if(b){ tab = b.dataset.tab; render(); window.scrollTo(0,0); } });
 $('#fab').addEventListener('click', () => openForm());
 function render(){
+  if(!unlocked) return;
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   $('#fab').classList.toggle('hidden', !(tab === 'records' || tab === 'calendar'));
   const titles = {records:'배당 기록', summary:'월별 · 연간 합계', rank:'종목별 순위', holdings:'보유 종목', calendar:'배당 달력', settings:'설정'};
@@ -312,6 +329,39 @@ function openForm(rec, prefill){
   };
 }
 function closeModal(){ $('#modal').classList.remove('open'); }
+// 백업 암호화: 비밀번호 → PBKDF2(SHA-256, 25만 회) → AES-GCM 256
+async function pwKey(pw, salt, iter){
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pw), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({name:'PBKDF2', salt, iterations:iter, hash:'SHA-256'}, base, {name:'AES-GCM', length:256}, false, ['encrypt','decrypt']);
+}
+async function encryptJSON(obj, pw){
+  const salt = rand(16), iv = rand(12), iter = 250000;
+  const ct = await crypto.subtle.encrypt({name:'AES-GCM', iv}, await pwKey(pw, salt, iter), new TextEncoder().encode(JSON.stringify(obj)));
+  return {app:'idr-dividend', enc:'AES-GCM/PBKDF2-SHA256', iter, salt:b64(salt), iv:b64(iv), data:b64(new Uint8Array(ct)), exportedAt:obj.exportedAt};
+}
+async function decryptJSON(f, pw){
+  const pt = await crypto.subtle.decrypt({name:'AES-GCM', iv:unb64(f.iv)}, await pwKey(pw, unb64(f.salt), f.iter), unb64(f.data));
+  return JSON.parse(new TextDecoder().decode(pt));
+}
+function askPassword(title, desc, twice){
+  return new Promise(res => {
+    $('#sheet').innerHTML = `
+      <h2>${esc(title)}</h2>
+      <div class="small muted" style="margin-bottom:12px">${esc(desc)}</div>
+      <label class="f"><span>비밀번호</span><input id="pw1" type="password" autocomplete="new-password"></label>
+      ${twice ? '<label class="f"><span>비밀번호 확인</span><input id="pw2" type="password" autocomplete="new-password"></label>' : ''}
+      <div id="pwMsg" class="small" style="min-height:18px;color:var(--warn)"></div>
+      <div class="row" style="margin-top:6px"><button class="btn" id="pwNo" style="flex:1">취소</button><button class="btn primary" id="pwOk" style="flex:2">확인</button></div>`;
+    $('#modal').classList.add('open'); setTimeout(() => $('#pw1').focus(), 50);
+    $('#pwNo').onclick = () => { closeModal(); res(null); };
+    $('#pwOk').onclick = () => {
+      const a = $('#pw1').value;
+      if(a.length < 4) return $('#pwMsg').textContent = '4자 이상 입력하세요.';
+      if(twice && a !== $('#pw2').value) return $('#pwMsg').textContent = '두 비밀번호가 달라요.';
+      closeModal(); res(a);
+    };
+  });
+}
 function fmtDateTime(iso){ const d = new Date(iso); return `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`; }
 // 불러오기 결과 창
 function showResult(title, rows, goLabel, goTab, calDate){
@@ -526,9 +576,12 @@ function renderHoldings(){
   hs.sort((a,b) => ((per[b.code]||{}).amt||0) - ((per[a.code]||{}).amt||0) || a.code.localeCompare(b.code));
   const tot = ex.reduce((a,x)=>a+x.amt,0);
   const info = db.info || {};
+  const held = new Set(hs.map(h => h.code));
+  const pv = {val:0, pl:0, recv:db.records.filter(r => held.has(r.code)).reduce((a,r)=>a+(+r.net||0),0)};
+  hs.forEach(h => { if(h.last){ pv.val += h.shares*h.last; if(h.avg) pv.pl += h.shares*(h.last-h.avg); } });
   $('#main').innerHTML = `
     <div class="card">
-      <div class="small muted" style="margin-bottom:10px">증권사(HOTS)에서 받은 보유 종목 엑셀을 불러오면 <b>종목코드와 주식 수만</b> 이 폰에 저장돼요. 평균단가·평가금액은 저장하지 않고, 어디에도 올라가지 않아요.</div>
+      <div class="small muted" style="margin-bottom:10px">증권사(HOTS)에서 받은 보유 종목 엑셀을 불러오면 <b>종목코드, 주식 수, 평균단가, 현재가</b>만 이 폰에 저장돼요. 평가금액과 손익은 앱이 계산하고, 어디에도 올라가지 않아요.</div>
       <button class="btn primary block" id="btnHold">보유 종목 불러오기 (HOTS 엑셀)</button>
       <button class="btn block" id="btnHoldAdd">직접 추가</button>
       ${hs.length && info.holdAt ? `<div class="small muted">마지막 불러오기: ${esc(info.holdFile)} · ${fmtDateTime(info.holdAt)}</div>` : ''}
@@ -540,11 +593,20 @@ function renderHoldings(){
         <div class="stat"><div class="k">보유 종목</div><div class="v num">${hs.length}개</div></div>
         <div class="stat"><div class="k">${y}년 배당 종목</div><div class="v num">${Object.keys(per).length}개</div></div>
       </div>
+      ${pv.val ? `<div class="stats" style="margin-top:8px">
+        <div class="stat"><div class="k">평가금액</div><div class="v num">${rp(pv.val)}</div></div>
+        <div class="stat"><div class="k">평가손익</div><div class="v num" style="color:${pv.pl<0?'var(--danger)':'var(--ok)'}">${sgn(pv.pl)}${rp(Math.abs(pv.pl))}</div></div>
+        <div class="stat"><div class="k">지금까지 받은 배당 (세후)</div><div class="v num">${rp(pv.recv)}</div></div>
+        <div class="stat"><div class="k">배당 포함 손익</div><div class="v num" style="color:${pv.pl+pv.recv<0?'var(--danger)':'var(--ok)'}">${sgn(pv.pl+pv.recv)}${rp(Math.abs(pv.pl+pv.recv))}</div></div>
+      </div>
+      <div class="small muted" style="margin-top:8px">현재가는 파일을 받은 날(${info.holdAt ? fmtDate(info.holdAt.slice(0,10)) : '-'}) 기준이에요. 받은 배당은 기록에 입력한 보유 종목의 세후 금액 합계예요.</div>` : ''}
     </div>
     <div class="card"><ul class="list">${hs.map(h => { const p = per[h.code]; return `
       <li class="tap" data-hc="${esc(h.code)}">
         <div class="row between"><div><span class="code">${esc(h.code)}</span> <span class="muted">${esc(nameFor(h.code))}</span></div><div class="num">${p ? `<b>${rp(p.amt)}</b>` : '<span class="muted small">' + (hasSched(h.code) ? `${y}년 배당 없음` : '일정 없음 / 무배당') + '</span>'}</div></div>
         <div class="row between small muted" style="margin-top:3px"><span class="num">${fmtInt(h.shares)}주</span><span>${p ? `주당 ${fmtDps(p.dps)} · ${p.n}회` : ''}</span></div>
+        ${h.avg && h.last ? `<div class="row between small muted" style="margin-top:2px"><span class="num">평단 ${fmtInt(h.avg)} · 현재가 ${fmtInt(h.last)}</span><span class="num" style="color:${h.last<h.avg?'var(--danger)':'var(--ok)'}">${sgn(h.last-h.avg)}${pct(Math.abs(h.last-h.avg)/h.avg)}</span></div>` : ''}
+        ${p && (h.avg || h.last) ? `<div class="small muted" style="margin-top:2px">배당률: ${h.avg ? `매수가 대비 <b>${pct(p.dps/h.avg)}</b>` : ''}${h.avg && h.last ? ' · ' : ''}${h.last ? `현재가 대비 ${pct(p.dps/h.last)}` : ''}</div>` : ''}
       </li>`; }).join('')}</ul>
       <div class="small muted" style="margin-top:8px">종목을 누르면 수량을 고치거나 지울 수 있어요.</div>
     </div>
@@ -562,6 +624,8 @@ function openHoldForm(h){
     <div class="grid2">
       <label class="f"><span>종목 코드</span><input id="h_code" autocapitalize="characters" value="${editing ? esc(h.code) : ''}" ${editing ? 'readonly' : ''} placeholder="예: BBCA"></label>
       <label class="f"><span>주식 수 (주)</span><input id="h_qty" inputmode="numeric" value="${editing ? fmtInt(h.shares) : ''}" placeholder="1 lot = 100주"></label>
+      <label class="f"><span>평균단가 (Rp, 선택)</span><input id="h_avg" inputmode="numeric" value="${editing && h.avg ? fmtInt(h.avg) : ''}"></label>
+      <label class="f"><span>현재가 (Rp, 선택)</span><input id="h_last" inputmode="numeric" value="${editing && h.last ? fmtInt(h.last) : ''}"></label>
     </div>
     <div class="row" style="margin-top:6px">
       <button class="btn" id="h_cancel" style="flex:1">취소</button>
@@ -569,15 +633,19 @@ function openHoldForm(h){
     </div>
     ${editing ? '<button class="btn danger block" id="h_del" style="margin-top:14px">이 종목 지우기</button>' : ''}`;
   $('#modal').classList.add('open');
-  $('#h_qty').addEventListener('blur', e => { const n = parseIntInput(e.target.value); e.target.value = n === null ? '' : fmtInt(n); });
+  ['h_qty','h_avg','h_last'].forEach(id => $('#'+id).addEventListener('blur', e => { const n = parseIntInput(e.target.value); e.target.value = n === null ? '' : fmtInt(n); }));
   $('#h_cancel').onclick = closeModal;
   $('#h_save').onclick = () => {
     const code = $('#h_code').value.trim().toUpperCase(), qty = parseIntInput($('#h_qty').value);
     if(!code) return toast('종목 코드를 입력하세요');
     if(!qty) return toast('주식 수를 입력하세요');
     db.holdings = db.holdings || [];
-    const ex = db.holdings.find(x => x.code === code);
-    if(ex) ex.shares = qty; else db.holdings.push({code, shares:qty});
+    const avg = parseIntInput($('#h_avg').value), last = parseIntInput($('#h_last').value);
+    let ex = db.holdings.find(x => x.code === code);
+    if(!ex){ ex = {code}; db.holdings.push(ex); }
+    ex.shares = qty;
+    if(avg) ex.avg = avg; else delete ex.avg;
+    if(last) ex.last = last; else delete ex.last;
     save(); closeModal(); renderHoldings(); toast('저장했어요');
   };
   if(editing) $('#h_del').onclick = () => { if(!confirm(`${h.code}를 보유 목록에서 지울까요?`)) return; db.holdings = db.holdings.filter(x => x !== h); save(); closeModal(); renderHoldings(); toast('지웠어요'); };
@@ -593,7 +661,9 @@ function rowsToHoldings(rows){
   const cCode = findCol(H,['code','종목코드','kode','stock','saham','종목']);
   const cSh = findCol(H,['shares','주식수','보유수량','수량','qty','lembar']);
   const cLot = findCol(H,['lot']);
-  const map = {};
+  const cAvg = findCol(H,['avg','평균단가','평단','평균가','avgprice','averageprice']);
+  const cLast = findCol(H,['last','현재가','종가','close','lastprice','harga']);
+  const map = {}, px = {};
   for(const r of rows.slice(hi+1)){
     if(!r) continue;
     const code = String(r[cCode] ?? '').trim().toUpperCase();
@@ -602,8 +672,14 @@ function rowsToHoldings(rows){
     if(!qty && cLot >= 0){ const lot = parseIntInput(r[cLot]); if(lot) qty = lot * 100; }
     if(!qty) continue;
     map[code] = (map[code] || 0) + qty;
+    if(!px[code]) px[code] = {avg: cAvg >= 0 ? parseIntInput(r[cAvg]) : null, last: cLast >= 0 ? parseIntInput(r[cLast]) : null};
   }
-  return Object.entries(map).map(([code, shares]) => ({code, shares})).sort((a,b)=>a.code.localeCompare(b.code));
+  return Object.entries(map).map(([code, shares]) => {
+    const h = {code, shares};
+    if(px[code] && px[code].avg) h.avg = px[code].avg;
+    if(px[code] && px[code].last) h.last = px[code].last;
+    return h;
+  }).sort((a,b)=>a.code.localeCompare(b.code));
 }
 $('#fileHold').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if(!f) return;
@@ -623,7 +699,7 @@ $('#fileHold').addEventListener('change', async e => {
       ['보유 종목', items.length + '개'],
       ['배당 일정 있음', withSched.length ? withSched.length + '개: ' + withSched.join(', ') : '없음 (배당 일정을 먼저 불러오세요)'],
       ...(noSched.length ? [['일정 없음', noSched.length + '개: ' + noSched.join(', ')]] : []),
-      ['저장한 항목', '종목코드, 주식 수 (이 폰에만)'],
+      ['저장한 항목', items.some(h => h.avg) ? '종목코드, 주식 수, 평균단가, 현재가 (이 폰에만)' : '종목코드, 주식 수 (이 폰에만)'],
       [`${y}년 예상 세전`, rp(expItems(y).reduce((a,x)=>a+x.amt,0))]
     ], '보유 종목 보기', 'holdings');
   }catch(err){ console.error(err); alert('보유 종목 파일을 읽지 못했어요.\n첫 줄에 "Code"와 "Shares"(또는 Lot) 열이 있는지 확인해 주세요.\n(' + err.message + ')'); }
@@ -641,12 +717,18 @@ function renderSettings(){
     </div>
     <div class="card">
       <h2>엑셀로 내보내기</h2>
-      <div class="small muted" style="margin-bottom:10px">시트: 전체 내역 / 월별 / 종목별 (+ 보유 종목이 있으면 예상 배당). 파일은 폰의 다운로드 폴더에 저장돼요.</div>
+      <div class="small muted" style="margin-bottom:10px">시트: 전체 내역 / 월별 / 종목별 (+ 보유 종목이 있으면 예상 배당). 파일은 폰의 다운로드 폴더에 저장돼요. 엑셀 파일은 비밀번호가 없으니 남에게 보내지 않도록 조심하세요.</div>
       <button class="btn primary block" id="btnXlsx">엑셀 파일 저장 (.xlsx)</button>
     </div>
     <div class="card">
+      <h2>🔒 지문 잠금</h2>
+      <div class="small muted" style="margin-bottom:10px">켜 두면 앱을 열 때마다 지문(또는 폰 화면 잠금)을 확인해요. 앱을 3분 넘게 내려 두면 다시 잠겨요.</div>
+      <div class="row between" style="margin-bottom:8px"><span>현재 상태</span><b>${lockCfg() ? '켜짐' : '꺼짐'}</b></div>
+      <button class="btn ${lockCfg() ? '' : 'primary'} block" id="btnLock">${lockCfg() ? '지문 잠금 끄기' : '지문 잠금 켜기'}</button>
+    </div>
+    <div class="card">
       <h2>백업</h2>
-      <div class="small muted" style="margin-bottom:10px">모든 데이터는 이 폰의 브라우저 안에만 저장돼요. 브라우저 데이터를 지우거나 폰을 바꾸면 사라지니, 가끔 백업 파일을 저장해 두세요.</div>
+      <div class="small muted" style="margin-bottom:10px">모든 데이터는 이 폰의 브라우저 안에만 저장돼요. 브라우저 데이터를 지우거나 폰을 바꾸면 사라지니, 가끔 백업 파일을 저장해 두세요.<br>백업 파일은 <b>비밀번호로 잠가서</b> 저장돼요. 비밀번호를 잊으면 그 백업은 열 수 없으니 꼭 기억해 두세요.</div>
       <button class="btn block" id="btnBackup">백업 파일 저장</button>
       <button class="btn block" id="btnRestore">백업 파일 불러오기</button>
       <div class="small muted">기록 ${db.records.length}건 · 일정 ${db.schedule.length}건 · 보유 ${(db.holdings||[]).length}종목</div>
@@ -658,10 +740,23 @@ function renderSettings(){
   $('#btnSched').onclick = () => $('#fileSchedule').click();
   if($('#btnSchedClear')) $('#btnSchedClear').onclick = () => { if(confirm('불러온 배당 일정을 모두 지울까요? (받은 배당 기록은 남아요)')){ db.schedule = []; db.info = {}; save(); renderSettings(); toast('일정을 지웠어요'); } };
   $('#btnXlsx').onclick = exportXlsx;
-  $('#btnBackup').onclick = () => {
-    const data = {app:'idr-dividend', version:1, exportedAt:new Date().toISOString(), records:db.records, schedule:db.schedule, holdings:db.holdings||[], info:db.info||{}};
-    download(new Blob([JSON.stringify(data, null, 1)], {type:'application/json'}), `배당백업_${todayStr()}.json`);
-    toast('백업 파일을 저장했어요');
+  $('#btnLock').onclick = async () => {
+    if(lockCfg()){
+      try{ await bioVerify(); }catch(e){ return toast('지문 확인이 안 돼서 끄지 않았어요'); }
+      localStorage.removeItem(LOCK_KEY); renderSettings(); toast('지문 잠금을 껐어요');
+    } else {
+      if(!(await bioAvailable())) return alert('이 폰(브라우저)에서는 지문 잠금을 쓸 수 없어요.\n폰 설정에서 지문이나 화면 잠금을 먼저 켜 주세요.');
+      try{ await bioRegister(); renderSettings(); toast('지문 잠금을 켰어요'); }
+      catch(e){ toast('지문 등록이 취소됐어요'); }
+    }
+  };
+  $('#btnBackup').onclick = async () => {
+    const pw = await askPassword('백업 비밀번호 정하기', '이 비밀번호로 백업 파일을 잠가요. 불러올 때 필요하니 꼭 기억해 두세요. (4자 이상)', true);
+    if(pw === null) return;
+    const data = {version:1, exportedAt:new Date().toISOString(), records:db.records, schedule:db.schedule, holdings:db.holdings||[], info:db.info||{}};
+    const file = await encryptJSON(data, pw);
+    download(new Blob([JSON.stringify(file)], {type:'application/json'}), `배당백업_${todayStr()}.json`);
+    toast('비밀번호로 잠근 백업 파일을 저장했어요');
   };
   $('#btnRestore').onclick = () => $('#fileBackup').click();
   $('#btnWipe').onclick = () => {
@@ -673,8 +768,14 @@ function renderSettings(){
 $('#fileBackup').addEventListener('change', async e => {
   const f = e.target.files[0]; e.target.value = ''; if(!f) return;
   try{
-    const d = JSON.parse(await f.text());
-    if(d.app !== 'idr-dividend' || !Array.isArray(d.records)) throw new Error('형식');
+    let d = JSON.parse(await f.text());
+    if(d.app !== 'idr-dividend') throw new Error('형식');
+    if(d.enc){
+      const pw = await askPassword('백업 비밀번호', '이 백업을 저장할 때 정한 비밀번호를 입력하세요.', false);
+      if(pw === null) return;
+      try{ d = await decryptJSON(d, pw); }catch(err){ return alert('비밀번호가 맞지 않아요.'); }
+    }
+    if(!Array.isArray(d.records)) throw new Error('형식');
     if(!confirm(`백업 파일: 기록 ${d.records.length}건, 일정 ${(d.schedule||[]).length}건\n지금 데이터를 이 백업으로 바꿀까요?`)) return;
     db = {records:d.records, schedule:d.schedule||[], holdings:d.holdings||[], info:d.info||{}}; save(); render();
     showResult('백업 불러오기 완료', [['파일', f.name], ['배당 기록', d.records.length + '건'], ['배당 일정', (d.schedule||[]).length + '건'], ['보유 종목', (d.holdings||[]).length + '개']], '기록 보기', 'records');
@@ -920,7 +1021,50 @@ function exportXlsx(){
   toast('엑셀 파일을 저장했어요');
 }
 
-render();
+/* ================= 지문 잠금 (WebAuthn, 이 폰의 지문/화면잠금 사용) ================= */
+const LOCK_KEY = 'idr-dividend-lock';
+let unlocked = false, hiddenAt = 0;
+function lockCfg(){ try{ return JSON.parse(localStorage.getItem(LOCK_KEY)); }catch(e){ return null; } }
+const rand = n => crypto.getRandomValues(new Uint8Array(n));
+function b64(u8){ let s = ''; for(let i=0;i<u8.length;i+=0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i+0x8000)); return btoa(s); }
+function unb64(t){ return Uint8Array.from(atob(t), c => c.charCodeAt(0)); }
+async function bioAvailable(){
+  try{ return !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); }catch(e){ return false; }
+}
+async function bioRegister(){
+  const cred = await navigator.credentials.create({publicKey:{
+    rp:{name:'인니 배당 기록'}, user:{id:rand(16), name:'dividend-app', displayName:'인니 배당 기록'},
+    challenge:rand(32), pubKeyCredParams:[{type:'public-key', alg:-7}, {type:'public-key', alg:-257}],
+    authenticatorSelection:{authenticatorAttachment:'platform', userVerification:'required', residentKey:'preferred'}, timeout:60000, attestation:'none'}});
+  localStorage.setItem(LOCK_KEY, JSON.stringify({id:b64(new Uint8Array(cred.rawId)), at:new Date().toISOString()}));
+}
+async function bioVerify(){
+  const c = lockCfg(); if(!c) return true;
+  await navigator.credentials.get({publicKey:{challenge:rand(32), allowCredentials:[{type:'public-key', id:unb64(c.id)}], userVerification:'required', timeout:60000}});
+  return true;
+}
+function showLock(){
+  unlocked = false; closeModal(); $('#main').innerHTML = ''; $('#lockMsg').textContent = '';
+  $('#lock').classList.remove('hidden');
+}
+function startApp(){ unlocked = true; $('#lock').classList.add('hidden'); render(); }
+async function tryUnlock(){
+  $('#lockMsg').textContent = '';
+  try{ await bioVerify(); startApp(); }
+  catch(e){ $('#lockMsg').textContent = '확인이 안 됐어요. 버튼을 다시 눌러 주세요.'; }
+}
+$('#lockOpen').onclick = tryUnlock;
+$('#lockReset').onclick = async () => {
+  if(!confirm('이 폰의 지문(또는 화면 잠금)으로 잠금을 새로 등록할까요?\n데이터는 지워지지 않아요.')) return;
+  try{ await bioRegister(); startApp(); toast('잠금을 다시 등록했어요'); }
+  catch(e){ $('#lockMsg').textContent = '등록하지 못했어요. 폰에 지문이나 화면 잠금이 설정돼 있는지 확인해 주세요.'; }
+};
+// 앱을 3분 넘게 내려 두었다가 다시 열면 다시 잠금
+document.addEventListener('visibilitychange', () => {
+  if(document.hidden){ hiddenAt = Date.now(); return; }
+  if(lockCfg() && unlocked && Date.now() - hiddenAt > 180000) showLock();
+});
+if(lockCfg()){ showLock(); tryUnlock(); } else { unlocked = true; render(); }
 if('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(()=>{});
 </script>
 </body>
