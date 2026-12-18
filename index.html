@@ -125,9 +125,9 @@ const KEY = 'idr-dividend-v1';
 let db = load();
 let storageOK = true;
 function load(){
-  try{ const d = JSON.parse(localStorage.getItem(KEY)); if(d && Array.isArray(d.records)) return {records:d.records, schedule:d.schedule||[]}; }
+  try{ const d = JSON.parse(localStorage.getItem(KEY)); if(d && Array.isArray(d.records)) return {records:d.records, schedule:d.schedule||[], info:d.info||{}}; }
   catch(e){ if(e && e.name === 'SecurityError') storageOK = false; }
-  return {records:[], schedule:[]};
+  return {records:[], schedule:[], info:{}};
 }
 function save(){
   try{ localStorage.setItem(KEY, JSON.stringify(db)); storageOK = true; }
@@ -300,6 +300,25 @@ function openForm(rec, prefill){
   };
 }
 function closeModal(){ $('#modal').classList.remove('open'); }
+function fmtDateTime(iso){ const d = new Date(iso); return `${d.getFullYear()}.${String(d.getMonth()+1).padStart(2,'0')}.${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}`; }
+// 불러오기 결과 창
+function showResult(title, rows, goLabel, goTab, calDate){
+  $('#sheet').innerHTML = `
+    <div style="text-align:center;font-size:40px;line-height:1;margin:4px 0 8px">✅</div>
+    <h2 style="text-align:center">${esc(title)}</h2>
+    <table class="t" style="margin-bottom:14px">${rows.map(([k,v]) => `<tr><td class="muted" style="white-space:nowrap;vertical-align:top">${esc(k)}</td><td style="text-align:left">${esc(v)}</td></tr>`).join('')}</table>
+    <div class="row">
+      <button class="btn" id="r_close" style="flex:1">확인</button>
+      <button class="btn primary" id="r_go" style="flex:2">${esc(goLabel)}</button>
+    </div>`;
+  $('#modal').classList.add('open');
+  $('#r_close').onclick = closeModal;
+  $('#r_go').onclick = () => {
+    closeModal(); tab = goTab;
+    if(goTab === 'calendar' && calDate){ const [y,m] = calDate.split('-').map(Number); state.calY = y; state.calM = m; state.calSel = calDate; }
+    render(); window.scrollTo(0,0);
+  };
+}
 $('#modal').addEventListener('click', e => { if(e.target.id === 'modal') closeModal(); });
 
 /* ================= ② 월별 · 연간 합계 ================= */
@@ -455,7 +474,7 @@ function renderSettings(){
       <h2>배당 일정</h2>
       <div class="small muted" style="margin-bottom:10px">엑셀(.xlsx)이나 CSV 파일의 배당 일정을 불러와 달력에 예정으로 표시해요. 첫 줄 제목에 <b>종목코드, 종목명, 구분, 주당 배당금(Rp), Cum date, 지급일, 비고</b>가 있으면 돼요. (확정/예상, 배당률 열이 있으면 같이 보여줘요. 지급일이 없는 줄은 건너뛰어요)<br>불러오면 기존 일정은 새 파일 내용으로 <b>바뀌어요</b>. 받은 배당 기록은 그대로예요.</div>
       <button class="btn primary block" id="btnSched">배당 일정 불러오기</button>
-      <div class="small muted">현재 일정 ${db.schedule.length}건</div>
+      <div class="small muted">현재 일정 <b>${db.schedule.length}건</b>${db.info && db.info.schedAt && db.schedule.length ? `<br>마지막 불러오기: ${esc(db.info.schedFile)} · ${fmtDateTime(db.info.schedAt)}` : ''}</div>
       ${db.schedule.length ? '<button class="btn block" id="btnSchedClear" style="margin-top:8px">일정 모두 지우기</button>' : ''}
     </div>
     <div class="card">
@@ -475,10 +494,10 @@ function renderSettings(){
       <button class="btn danger block" id="btnWipe">모든 데이터 지우기</button>
     </div>`;
   $('#btnSched').onclick = () => $('#fileSchedule').click();
-  if($('#btnSchedClear')) $('#btnSchedClear').onclick = () => { if(confirm('불러온 배당 일정을 모두 지울까요? (받은 배당 기록은 남아요)')){ db.schedule = []; save(); renderSettings(); toast('일정을 지웠어요'); } };
+  if($('#btnSchedClear')) $('#btnSchedClear').onclick = () => { if(confirm('불러온 배당 일정을 모두 지울까요? (받은 배당 기록은 남아요)')){ db.schedule = []; db.info = {}; save(); renderSettings(); toast('일정을 지웠어요'); } };
   $('#btnXlsx').onclick = exportXlsx;
   $('#btnBackup').onclick = () => {
-    const data = {app:'idr-dividend', version:1, exportedAt:new Date().toISOString(), records:db.records, schedule:db.schedule};
+    const data = {app:'idr-dividend', version:1, exportedAt:new Date().toISOString(), records:db.records, schedule:db.schedule, info:db.info||{}};
     download(new Blob([JSON.stringify(data, null, 1)], {type:'application/json'}), `배당백업_${todayStr()}.json`);
     toast('백업 파일을 저장했어요');
   };
@@ -486,7 +505,7 @@ function renderSettings(){
   $('#btnWipe').onclick = () => {
     if(!confirm('기록과 일정을 모두 지울까요? 되돌릴 수 없어요.\n먼저 백업 파일을 저장해 두는 걸 권해요.')) return;
     if(!confirm('정말 모두 지울까요?')) return;
-    db = {records:[], schedule:[]}; save(); renderSettings(); toast('모두 지웠어요');
+    db = {records:[], schedule:[], info:{}}; save(); renderSettings(); toast('모두 지웠어요');
   };
 }
 $('#fileBackup').addEventListener('change', async e => {
@@ -495,7 +514,8 @@ $('#fileBackup').addEventListener('change', async e => {
     const d = JSON.parse(await f.text());
     if(d.app !== 'idr-dividend' || !Array.isArray(d.records)) throw new Error('형식');
     if(!confirm(`백업 파일: 기록 ${d.records.length}건, 일정 ${(d.schedule||[]).length}건\n지금 데이터를 이 백업으로 바꿀까요?`)) return;
-    db = {records:d.records, schedule:d.schedule||[]}; save(); render(); toast('백업을 불러왔어요');
+    db = {records:d.records, schedule:d.schedule||[], info:d.info||{}}; save(); render();
+    showResult('백업 불러오기 완료', [['파일', f.name], ['배당 기록', d.records.length + '건'], ['배당 일정', (d.schedule||[]).length + '건']], '기록 보기', 'records');
   }catch(err){ alert('백업 파일을 읽지 못했어요. 이 앱에서 저장한 .json 파일인지 확인해 주세요.'); }
 });
 $('#fileSchedule').addEventListener('change', async e => {
@@ -505,7 +525,20 @@ $('#fileSchedule').addEventListener('change', async e => {
     const items = rowsToSchedule(rows);
     if(!items.length) throw new Error('일정 없음');
     if(db.schedule.length && !confirm(`일정 ${items.length}건을 찾았어요.\n기존 일정 ${db.schedule.length}건을 새 일정으로 바꿀까요?`)) return;
-    db.schedule = items; save(); render(); toast(`일정 ${items.length}건을 불러왔어요`);
+    db.schedule = items;
+    const codes = [...new Set(items.map(i => i.code))].sort();
+    const nEst = items.filter(i => i.status === '예상').length;
+    db.info = Object.assign(db.info || {}, {schedFile:f.name, schedAt:new Date().toISOString(), schedCount:items.length, schedSkipped:items.skipped||0});
+    save(); render();
+    const upcoming = items.filter(i => i.payDate >= todayStr() && !isReceived(i))[0];
+    showResult('배당 일정 불러오기 완료', [
+      ['파일', f.name],
+      ['불러온 일정', items.length + '건' + (nEst ? ` (확정 ${items.length - nEst} · 예상 ${nEst})` : '')],
+      ['종목', codes.length + '개: ' + codes.join(', ')],
+      ['기간', fmtDate(items[0].payDate) + ' ~ ' + fmtDate(items.at(-1).payDate)],
+      ...(items.skipped ? [['건너뛴 줄', items.skipped + '줄 (지급일 없음, 예: 무배당)']] : []),
+      ...(upcoming ? [['다음 지급', `${upcoming.code} ${fmtDate(upcoming.payDate)} · 주당 Rp ${fmtDps(upcoming.dps)}`]] : [])
+    ], '달력에서 보기', 'calendar', upcoming ? upcoming.payDate : null);
   }catch(err){ console.error(err); alert('일정 파일을 읽지 못했어요.\n첫 줄에 "종목코드"와 "지급일" 열이 있는지 확인해 주세요.\n(' + err.message + ')'); }
 });
 
@@ -542,10 +575,12 @@ function rowsToSchedule(rows){
     note: findCol(H,['비고','메모','note','notes','keterangan'])
   };
   const out = [];
+  let skipped = 0;
   for(const r of rows.slice(hi+1)){
     const code = String(r[c.code] ?? '').trim().toUpperCase();
     const payDate = toDateStr(r[c.pay]);
-    if(!code || !payDate) continue;
+    if(!code) continue;
+    if(!payDate){ skipped++; continue; }
     const dpsRaw = c.dps >= 0 ? r[c.dps] : '';
     const dps = typeof dpsRaw === 'number' ? dpsRaw : (parseDecInput(dpsRaw) ?? 0);
     let yld = c.yld >= 0 ? r[c.yld] : '';
@@ -553,7 +588,9 @@ function rowsToSchedule(rows){
     out.push({ id:uid(), code, name: c.name>=0 ? String(r[c.name]??'').trim() : '', type: c.type>=0 ? String(r[c.type]??'').trim() : '',
       dps, cumDate: c.cum>=0 ? toDateStr(r[c.cum]) : '', payDate, yield: String(yld||'').trim(), status: c.st>=0 ? String(r[c.st]??'').trim() : '', note: c.note>=0 ? String(r[c.note]??'').trim() : '' });
   }
-  return out.sort((a,b)=>a.payDate.localeCompare(b.payDate));
+  out.sort((a,b)=>a.payDate.localeCompare(b.payDate));
+  out.skipped = skipped;
+  return out;
 }
 function parseCSV(text){
   text = text.replace(/^﻿/,'');
