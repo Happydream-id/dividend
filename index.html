@@ -440,7 +440,7 @@ function schedItem(s, showDate){
   const last = lastRecord(s.code);
   const est = last && last.qty ? `예상 세전 ${rp(last.qty * s.dps)} (${fmtInt(last.qty)}주 기준)` : '';
   return `<li>
-    <div class="row between"><div><span class="code">${esc(s.code)}</span> <span class="muted">${esc(s.name)}</span><span class="badge">예정</span></div><span class="num">주당 Rp ${fmtDps(s.dps)}</span></div>
+    <div class="row between"><div><span class="code">${esc(s.code)}</span> <span class="muted">${esc(s.name)}</span>${s.status==='예상' ? '<span class="badge warn">예상 (추정)</span>' : s.status==='확정' ? '<span class="badge">확정</span>' : '<span class="badge">예정</span>'}</div><span class="num">주당 Rp ${fmtDps(s.dps)}</span></div>
     <div class="small muted" style="margin-top:3px">${showDate ? '지급 ' + fmtDate(s.payDate) + ' · ' : ''}${s.type ? esc(s.type) + ' · ' : ''}${s.cumDate ? 'Cum ' + fmtDate(s.cumDate) : ''}${s.yield ? ' · 배당률 ' + esc(s.yield) : ''}</div>
     ${est ? `<div class="small muted">${est}</div>` : ''}
     ${s.note ? `<div class="small muted">비고: ${esc(s.note)}</div>` : ''}
@@ -453,7 +453,7 @@ function renderSettings(){
   $('#main').innerHTML = `
     <div class="card">
       <h2>배당 일정</h2>
-      <div class="small muted" style="margin-bottom:10px">엑셀(.xlsx)이나 CSV 파일의 배당 일정을 불러와 달력에 예정으로 표시해요. 첫 줄 제목에 <b>종목코드, 종목명, 구분, 주당 배당금(Rp), Cum date, 지급일, 비고</b>가 있으면 돼요. (배당률 열이 있으면 같이 보여줘요)<br>불러오면 기존 일정은 새 파일 내용으로 <b>바뀌어요</b>. 받은 배당 기록은 그대로예요.</div>
+      <div class="small muted" style="margin-bottom:10px">엑셀(.xlsx)이나 CSV 파일의 배당 일정을 불러와 달력에 예정으로 표시해요. 첫 줄 제목에 <b>종목코드, 종목명, 구분, 주당 배당금(Rp), Cum date, 지급일, 비고</b>가 있으면 돼요. (확정/예상, 배당률 열이 있으면 같이 보여줘요. 지급일이 없는 줄은 건너뛰어요)<br>불러오면 기존 일정은 새 파일 내용으로 <b>바뀌어요</b>. 받은 배당 기록은 그대로예요.</div>
       <button class="btn primary block" id="btnSched">배당 일정 불러오기</button>
       <div class="small muted">현재 일정 ${db.schedule.length}건</div>
       ${db.schedule.length ? '<button class="btn block" id="btnSchedClear" style="margin-top:8px">일정 모두 지우기</button>' : ''}
@@ -538,6 +538,7 @@ function rowsToSchedule(rows){
     cum:  findCol(H,[/cum/]),
     pay:  findCol(H,[/지급일/,/payment/,/^pay/,/pembayaran/]),
     yld:  findCol(H,[/배당률/,/yield/,/수익률/]),
+    st:   findCol(H,[/확정/,/예상/,/status/]),
     note: findCol(H,['비고','메모','note','notes','keterangan'])
   };
   const out = [];
@@ -550,7 +551,7 @@ function rowsToSchedule(rows){
     let yld = c.yld >= 0 ? r[c.yld] : '';
     if(typeof yld === 'number') yld = (yld < 1 ? yld*100 : yld).toLocaleString('id-ID',{maximumFractionDigits:2}) + '%';
     out.push({ id:uid(), code, name: c.name>=0 ? String(r[c.name]??'').trim() : '', type: c.type>=0 ? String(r[c.type]??'').trim() : '',
-      dps, cumDate: c.cum>=0 ? toDateStr(r[c.cum]) : '', payDate, yield: String(yld||'').trim(), note: c.note>=0 ? String(r[c.note]??'').trim() : '' });
+      dps, cumDate: c.cum>=0 ? toDateStr(r[c.cum]) : '', payDate, yield: String(yld||'').trim(), status: c.st>=0 ? String(r[c.st]??'').trim() : '', note: c.note>=0 ? String(r[c.note]??'').trim() : '' });
   }
   return out.sort((a,b)=>a.payDate.localeCompare(b.payDate));
 }
