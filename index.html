@@ -28,7 +28,7 @@ header{position:sticky;top:0;z-index:5;background:var(--accent);color:#fff;paddi
 header h1{margin:0;font-size:18px;font-weight:700}
 main{padding:12px 12px 96px;max-width:720px;margin:0 auto}
 nav.tabs{position:fixed;bottom:0;left:0;right:0;z-index:6;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
-nav.tabs button{flex:1;border:0;background:none;color:var(--ink2);padding:9px 0 8px;font-size:12px;display:flex;flex-direction:column;align-items:center;gap:2px}
+nav.tabs button{flex:1;min-width:0;border:0;background:none;color:var(--ink2);padding:9px 0 8px;font-size:12px;display:flex;flex-direction:column;align-items:center;gap:2px}
 nav.tabs button .ic{font-size:19px;line-height:1}
 nav.tabs button.on{color:var(--accent);font-weight:700}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:12px}
@@ -100,6 +100,9 @@ table.t tr.total td{font-weight:700;border-top:2px solid var(--line)}
 .toast.show{opacity:1}
 .empty{text-align:center;color:var(--ink2);padding:24px 8px}
 .hidden{display:none!important}
+.seg{display:flex;background:var(--bg);border-radius:9px;padding:3px;gap:3px;margin-top:10px}
+.seg button{flex:1;border:0;background:none;color:var(--ink2);font:inherit;font-size:13.5px;padding:8px 4px;border-radius:7px}
+.seg button.on{background:var(--card);color:var(--ink);font-weight:700;box-shadow:0 1px 3px rgba(0,0,0,.15)}
 </style>
 </head>
 <body>
@@ -110,6 +113,7 @@ table.t tr.total td{font-weight:700;border-top:2px solid var(--line)}
   <button data-tab="records"><span class="ic">📝</span>기록</button>
   <button data-tab="summary"><span class="ic">📊</span>합계</button>
   <button data-tab="rank"><span class="ic">🏆</span>순위</button>
+  <button data-tab="holdings"><span class="ic">💼</span>보유</button>
   <button data-tab="calendar"><span class="ic">📅</span>달력</button>
   <button data-tab="settings"><span class="ic">⚙️</span>설정</button>
 </nav>
@@ -117,17 +121,18 @@ table.t tr.total td{font-weight:700;border-top:2px solid var(--line)}
 <div class="toast" id="toast"></div>
 <input type="file" id="fileSchedule" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden">
 <input type="file" id="fileBackup" accept=".json,application/json" class="hidden">
+<input type="file" id="fileHold" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" class="hidden">
 
 <script>
 'use strict';
 /* ================= 저장 (폰 브라우저 안에만) ================= */
 const KEY = 'idr-dividend-v1';
-let db = load();
 let storageOK = true;
+let db = load();
 function load(){
-  try{ const d = JSON.parse(localStorage.getItem(KEY)); if(d && Array.isArray(d.records)) return {records:d.records, schedule:d.schedule||[], info:d.info||{}}; }
+  try{ const d = JSON.parse(localStorage.getItem(KEY)); if(d && Array.isArray(d.records)) return {records:d.records, schedule:d.schedule||[], holdings:d.holdings||[], info:d.info||{}}; }
   catch(e){ if(e && e.name === 'SecurityError') storageOK = false; }
-  return {records:[], schedule:[], info:{}};
+  return {records:[], schedule:[], holdings:[], info:{}};
 }
 function save(){
   try{ localStorage.setItem(KEY, JSON.stringify(db)); storageOK = true; }
@@ -166,9 +171,17 @@ const dayDiff = (a,b) => Math.abs((new Date(a) - new Date(b)) / 86400000);
 // 받음 판정: "받음으로 기록"으로 만든 기록이거나, 같은 종목을 예정일 ±10일 안에 받은 기록이 있으면
 function isReceived(s){ return db.records.some(r => r.sk === schedKey(s) || (!r.sk && r.code === s.code && dayDiff(r.payDate, s.payDate) <= 10)); }
 function lastRecord(code){ return db.records.filter(r => r.code === code).sort((a,b)=> b.payDate.localeCompare(a.payDate))[0]; }
-function nameFor(code){ const r = lastRecord(code); if(r && r.name) return r.name; const s = db.schedule.find(x => x.code === code && x.name); return s ? s.name : ''; }
+function nameFor(code){ const r = lastRecord(code); if(r && r.name) return r.name; const s = db.schedule.find(x => x.code === code && x.name); if(s) return s.name; const h = (db.holdings||[]).find(x => x.code === code && x.name); return h ? h.name : ''; }
+// 보유 수량 (폰에 저장된 보유 종목 기준)
+function holdQty(code){ const h = (db.holdings||[]).find(x => x.code === code); return h ? h.shares : 0; }
+// 예상 배당: 보유 수량 × 주당배당금 (세전, 세금 계산 안 함)
+function expItems(year){
+  return db.schedule.filter(s => (year === 'all' || s.payDate.startsWith(year)) && holdQty(s.code) && s.dps)
+    .map(s => Object.assign({}, s, {qty:holdQty(s.code), amt:holdQty(s.code) * s.dps}));
+}
 function years(){
   const set = new Set(db.records.map(r => r.payDate.slice(0,4)));
+  if((db.holdings||[]).length) db.schedule.forEach(s => set.add(s.payDate.slice(0,4)));
   set.add(String(new Date().getFullYear()));
   return [...set].sort().reverse();
 }
@@ -181,9 +194,9 @@ $('#fab').addEventListener('click', () => openForm());
 function render(){
   document.querySelectorAll('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === tab));
   $('#fab').classList.toggle('hidden', !(tab === 'records' || tab === 'calendar'));
-  const titles = {records:'배당 기록', summary:'월별 · 연간 합계', rank:'종목별 순위', calendar:'배당 달력', settings:'설정'};
+  const titles = {records:'배당 기록', summary:'월별 · 연간 합계', rank:'종목별 순위', holdings:'보유 종목', calendar:'배당 달력', settings:'설정'};
   $('#title').textContent = titles[tab];
-  ({records:renderRecords, summary:renderSummary, rank:renderRank, calendar:renderCalendar, settings:renderSettings})[tab]();
+  ({records:renderRecords, summary:renderSummary, rank:renderRank, holdings:renderHoldings, calendar:renderCalendar, settings:renderSettings})[tab]();
   if(!storageOK) $('#main').insertAdjacentHTML('afterbegin', '<div class="warnbox">⚠ 지금 연 방식으로는 폰에 저장되지 않아요. 홈 화면에 추가한 앱으로 열어 주세요.</div>');
 }
 
@@ -270,10 +283,9 @@ function openForm(rec, prefill){
     g('f_code').value = code;
     const last = lastRecord(code);
     if(!g('f_name').value) g('f_name').value = nameFor(code);
-    if(last){
-      if(!g('f_broker').value && last.broker) g('f_broker').value = last.broker;
-      if(!g('f_qty').value && last.qty) g('f_qty').value = fmtInt(last.qty);
-    }
+    if(last && !g('f_broker').value && last.broker) g('f_broker').value = last.broker;
+    const hq = holdQty(code) || (last && last.qty);
+    if(!g('f_qty').value && hq) g('f_qty').value = fmtInt(hq);
     updateCalc();
   }
   g('f_code').addEventListener('change', autofill);
@@ -337,6 +349,20 @@ function renderSummary(){
     const path = h ? `M${x},${H-padB} V${yTop+Math.min(4,h)} Q${x},${yTop} ${x+Math.min(4,w/2)},${yTop} H${x+w-Math.min(4,w/2)} Q${x+w},${yTop} ${x+w},${yTop+Math.min(4,h)} V${H-padB} Z` : '';
     return `<g class="bar" data-i="${i}" style="cursor:pointer"><rect x="${padL+i*bw}" y="0" width="${bw}" height="${H}" fill="transparent"/>${path?`<path d="${path}" fill="var(--bar)"/>`:''}<text x="${x+w/2}" y="${H-6}" text-anchor="middle" font-size="10.5" fill="var(--ink2)">${i+1}</text></g>`;
   }).join('');
+  // 예상 배당 (보유 수량 기준)
+  const hasHold = (db.holdings||[]).length > 0;
+  const ex = hasHold ? expItems(y) : [];
+  const exTot = ex.reduce((a,x)=>a+x.amt,0), exFix = ex.filter(x=>x.status!=='예상').reduce((a,x)=>a+x.amt,0);
+  const exMonths = Array.from({length:12}, (_,i) => ex.filter(x => +x.payDate.slice(5,7) === i+1).reduce((a,x)=>a+x.amt,0));
+  const expCard = hasHold ? `<div class="card">
+      <h2>${y}년 예상 배당 (보유 수량 기준)</h2>
+      <div class="stats">
+        <div class="stat big"><div class="k">예상 세전 (보유 수량 × 주당배당금)</div><div class="v num">${rp(exTot)}</div></div>
+        <div class="stat"><div class="k">확정 일정분</div><div class="v num">${rp(exFix)}</div></div>
+        <div class="stat"><div class="k">예상(추정) 일정분</div><div class="v num">${rp(exTot-exFix)}</div></div>
+      </div>
+      <div class="small muted" style="margin-top:8px">세금은 빼지 않은 금액이에요. 지난 배당도 <b>지금 보유 수량</b>으로 계산해서 실제와 다를 수 있어요. 실제 금액은 위 합계(받은 배당 기록)를 보세요.</div>
+    </div>` : `<div class="card small muted">💼 <b>보유</b> 화면에서 HOTS 보유 종목 파일을 불러오면 여기에 <b>예상 배당</b>도 보여요.</div>`;
   // 연도별
   const allYears = [...new Set(db.records.map(r=>r.payDate.slice(0,4)))].sort();
   $('#main').innerHTML = `
@@ -351,17 +377,18 @@ function renderSummary(){
         <div class="stat"><div class="k">월평균 (세후)</div><div class="v num">${rp(tot.net/12)}</div></div>
       </div>
     </div>
+    ${expCard}
     <div class="card chart">
-      <h2>월별 세후 금액</h2>
+      <h2>월별 세후 금액 (받은 배당)</h2>
       <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${y}년 월별 세후 배당 막대 그래프"><line x1="0" x2="${W}" y1="${H-padB}" y2="${H-padB}" stroke="var(--line)"/>${bars}</svg>
       <div class="tip muted" id="tip">막대를 누르면 금액이 보여요</div>
     </div>
     <div class="card">
       <h2>월별 상세</h2>
       <div class="tablewrap"><table class="t">
-        <tr><th>월</th><th>건수</th><th>세후</th><th>세금</th><th>세전</th></tr>
-        ${months.map((m,i)=>`<tr${m.n?'':' class="muted"'}><td>${i+1}월</td><td>${m.n}</td><td class="num">${fmtInt(m.net)}</td><td class="num">${fmtInt(m.tax)}</td><td class="num">${fmtInt(m.net+m.tax)}</td></tr>`).join('')}
-        <tr class="total"><td>합계</td><td>${tot.n}</td><td class="num">${fmtInt(tot.net)}</td><td class="num">${fmtInt(tot.tax)}</td><td class="num">${fmtInt(tot.net+tot.tax)}</td></tr>
+        <tr><th>월</th><th>건수</th><th>세후</th><th>세금</th><th>세전</th>${hasHold?'<th>예상 세전</th>':''}</tr>
+        ${months.map((m,i)=>`<tr${m.n||exMonths[i]?'':' class="muted"'}><td>${i+1}월</td><td>${m.n}</td><td class="num">${fmtInt(m.net)}</td><td class="num">${fmtInt(m.tax)}</td><td class="num">${fmtInt(m.net+m.tax)}</td>${hasHold?`<td class="num">${fmtInt(exMonths[i])}</td>`:''}</tr>`).join('')}
+        <tr class="total"><td>합계</td><td>${tot.n}</td><td class="num">${fmtInt(tot.net)}</td><td class="num">${fmtInt(tot.tax)}</td><td class="num">${fmtInt(tot.net+tot.tax)}</td>${hasHold?`<td class="num">${fmtInt(exTot)}</td>`:''}</tr>
       </table></div>
       <div class="small muted" style="margin-top:6px">단위: Rp</div>
     </div>
@@ -384,18 +411,39 @@ function rankData(list){
 }
 function renderRank(){
   const y = state.rankYear;
+  const hasHold = (db.holdings||[]).length > 0;
+  const mode = hasHold ? (state.rankMode || 'real') : 'real';
+  const seg = hasHold ? `<div class="seg"><button data-m="real" class="${mode==='real'?'on':''}">받은 배당 (세후)</button><button data-m="exp" class="${mode==='exp'?'on':''}">예상 배당 (보유 기준)</button></div>` : '';
+  if(mode === 'exp'){
+    const map = {};
+    expItems(y).forEach(x => { const m = map[x.code] || (map[x.code] = {code:x.code, name:x.name||nameFor(x.code), qty:x.qty, amt:0, dps:0, n:0}); m.amt += x.amt; m.dps += +x.dps; m.n++; });
+    const rows = Object.values(map).sort((a,b)=>b.amt-a.amt);
+    const total = rows.reduce((s,x)=>s+x.amt,0) || 1;
+    $('#main').innerHTML = `
+      <div class="card">${yearSelect('rankYear', y, true)}${seg}<div class="small muted" style="margin-top:8px">보유 수량 × 주당배당금 (세전, 세금 계산 안 함)</div></div>
+      <div class="card">${rows.length ? `<ul class="list">${rows.map((x,i)=>`
+        <li>
+          <div class="row between"><div><b>${i+1}.</b> <span class="code">${esc(x.code)}</span> <span class="muted">${esc(x.name)}</span></div><div class="num"><b>${rp(x.amt)}</b></div></div>
+          <div class="row between small muted" style="margin-top:3px"><span>${x.n}회 · 비중 ${(x.amt/total*100).toFixed(1).replace('.',',')}%</span><span class="num">${fmtInt(x.qty)}주 × 주당 ${fmtDps(x.dps)}</span></div>
+          <div class="sharebar"><i style="width:${(x.amt/total*100).toFixed(1)}%"></i></div>
+        </li>`).join('')}</ul>` : '<div class="empty">이 기간에 보유 종목의 배당 일정이 없어요.</div>'}</div>`;
+    $('#rankYear').onchange = e => { state.rankYear = e.target.value; renderRank(); };
+    document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { state.rankMode = b.dataset.m; renderRank(); });
+    return;
+  }
   const list = db.records.filter(r => y === 'all' || r.payDate.startsWith(y));
   const rows = rankData(list);
   const total = rows.reduce((s,x)=>s+x.net,0) || 1;
   $('#main').innerHTML = `
-    <div class="card">${yearSelect('rankYear', y, true)}<div class="small muted" style="margin-top:8px">세후(실제 받은 금액) 기준 순위</div></div>
+    <div class="card">${yearSelect('rankYear', y, true)}${seg}<div class="small muted" style="margin-top:8px">세후(실제 받은 금액) 기준 순위</div></div>
     <div class="card">${rows.length ? `<ul class="list">${rows.map((x,i)=>`
       <li>
         <div class="row between"><div><b>${i+1}.</b> <span class="code">${esc(x.code)}</span> <span class="muted">${esc(x.name)}</span></div><div class="num"><b>${rp(x.net)}</b></div></div>
         <div class="row between small muted" style="margin-top:3px"><span>${x.n}회 · 비중 ${(x.net/total*100).toFixed(1).replace('.',',')}%</span><span class="num">세금 ${rp(x.tax)} · 세전 ${rp(x.net+x.tax)}</span></div>
         <div class="sharebar"><i style="width:${(x.net/total*100).toFixed(1)}%"></i></div>
-      </li>`).join('')}</ul>` : '<div class="empty">이 기간에 기록이 없어요.</div>'}</div>`;
+      </li>`).join('')}</ul>` : `<div class="empty">이 기간에 받은 배당 기록이 없어요.${hasHold ? '<br>위에서 <b>예상 배당</b>을 눌러 보세요.' : ''}</div>`}</div>`;
   $('#rankYear').onchange = e => { state.rankYear = e.target.value; renderRank(); };
+  document.querySelectorAll('.seg button').forEach(b => b.onclick = () => { state.rankMode = b.dataset.m; renderRank(); });
 }
 
 /* ================= ④ 달력 ================= */
@@ -452,12 +500,13 @@ function renderCalendar(){
   document.querySelectorAll('[data-sid]').forEach(b => b.onclick = () => {
     const s = db.schedule.find(x => x.id === b.dataset.sid); if(!s) return;
     const last = lastRecord(s.code);
-    openForm(null, {code:s.code, name:s.name || nameFor(s.code), dps:s.dps, payDate:s.payDate, qty: last ? last.qty : '', broker: last ? last.broker : '', sk:schedKey(s)});
+    openForm(null, {code:s.code, name:s.name || nameFor(s.code), dps:s.dps, payDate:s.payDate, qty: holdQty(s.code) || (last ? last.qty : ''), broker: last ? last.broker : '', sk:schedKey(s)});
   });
 }
 function schedItem(s, showDate){
   const last = lastRecord(s.code);
-  const est = last && last.qty ? `예상 세전 ${rp(last.qty * s.dps)} (${fmtInt(last.qty)}주 기준)` : '';
+  const q = holdQty(s.code) || (last && last.qty) || 0;
+  const est = q ? `예상 세전 <b class="num">${rp(q * s.dps)}</b> (${fmtInt(q)}주 기준)` : '';
   return `<li>
     <div class="row between"><div><span class="code">${esc(s.code)}</span> <span class="muted">${esc(s.name)}</span>${s.status==='예상' ? '<span class="badge warn">예상 (추정)</span>' : s.status==='확정' ? '<span class="badge">확정</span>' : '<span class="badge">예정</span>'}</div><span class="num">주당 Rp ${fmtDps(s.dps)}</span></div>
     <div class="small muted" style="margin-top:3px">${showDate ? '지급 ' + fmtDate(s.payDate) + ' · ' : ''}${s.type ? esc(s.type) + ' · ' : ''}${s.cumDate ? 'Cum ' + fmtDate(s.cumDate) : ''}${s.yield ? ' · 배당률 ' + esc(s.yield) : ''}</div>
@@ -466,6 +515,119 @@ function schedItem(s, showDate){
     <button class="btn" data-sid="${s.id}" style="margin-top:6px;padding:6px 12px">받음으로 기록</button>
   </li>`;
 }
+
+/* ================= ⑤ 보유 종목 (폰에만 저장) ================= */
+function renderHoldings(){
+  const hs = [...(db.holdings||[])];
+  const y = state.holdYear || String(new Date().getFullYear());
+  const ex = expItems(y);
+  const per = {}; ex.forEach(x => { const m = per[x.code] || (per[x.code] = {amt:0, dps:0, n:0}); m.amt += x.amt; m.dps += +x.dps; m.n++; });
+  const hasSched = code => db.schedule.some(s => s.code === code);
+  hs.sort((a,b) => ((per[b.code]||{}).amt||0) - ((per[a.code]||{}).amt||0) || a.code.localeCompare(b.code));
+  const tot = ex.reduce((a,x)=>a+x.amt,0);
+  const info = db.info || {};
+  $('#main').innerHTML = `
+    <div class="card">
+      <div class="small muted" style="margin-bottom:10px">증권사(HOTS)에서 받은 보유 종목 엑셀을 불러오면 <b>종목코드와 주식 수만</b> 이 폰에 저장돼요. 평균단가·평가금액은 저장하지 않고, 어디에도 올라가지 않아요.</div>
+      <button class="btn primary block" id="btnHold">보유 종목 불러오기 (HOTS 엑셀)</button>
+      <button class="btn block" id="btnHoldAdd">직접 추가</button>
+      ${hs.length && info.holdAt ? `<div class="small muted">마지막 불러오기: ${esc(info.holdFile)} · ${fmtDateTime(info.holdAt)}</div>` : ''}
+    </div>
+    ${hs.length ? `<div class="card">
+      ${yearSelect('holdYear', y, false)}
+      <div class="stats" style="margin-top:10px">
+        <div class="stat big"><div class="k">${y}년 예상 배당 (세전, 보유 수량 × 주당배당금)</div><div class="v num">${rp(tot)}</div></div>
+        <div class="stat"><div class="k">보유 종목</div><div class="v num">${hs.length}개</div></div>
+        <div class="stat"><div class="k">${y}년 배당 종목</div><div class="v num">${Object.keys(per).length}개</div></div>
+      </div>
+    </div>
+    <div class="card"><ul class="list">${hs.map(h => { const p = per[h.code]; return `
+      <li class="tap" data-hc="${esc(h.code)}">
+        <div class="row between"><div><span class="code">${esc(h.code)}</span> <span class="muted">${esc(nameFor(h.code))}</span></div><div class="num">${p ? `<b>${rp(p.amt)}</b>` : '<span class="muted small">' + (hasSched(h.code) ? `${y}년 배당 없음` : '일정 없음 / 무배당') + '</span>'}</div></div>
+        <div class="row between small muted" style="margin-top:3px"><span class="num">${fmtInt(h.shares)}주</span><span>${p ? `주당 ${fmtDps(p.dps)} · ${p.n}회` : ''}</span></div>
+      </li>`; }).join('')}</ul>
+      <div class="small muted" style="margin-top:8px">종목을 누르면 수량을 고치거나 지울 수 있어요.</div>
+    </div>
+    <button class="btn danger block" id="btnHoldClear">보유 종목 모두 지우기</button>` : `<div class="card empty">아직 보유 종목이 없어요.<br>HOTS에서 받은 엑셀을 불러오세요.</div>`}`;
+  $('#btnHold').onclick = () => $('#fileHold').click();
+  $('#btnHoldAdd').onclick = () => openHoldForm();
+  if($('#holdYear')) $('#holdYear').onchange = e => { state.holdYear = e.target.value; renderHoldings(); };
+  document.querySelectorAll('[data-hc]').forEach(li => li.onclick = () => openHoldForm(db.holdings.find(h => h.code === li.dataset.hc)));
+  if($('#btnHoldClear')) $('#btnHoldClear').onclick = () => { if(confirm('보유 종목을 모두 지울까요? (배당 기록과 일정은 남아요)')){ db.holdings = []; save(); renderHoldings(); toast('보유 종목을 지웠어요'); } };
+}
+function openHoldForm(h){
+  const editing = !!h;
+  $('#sheet').innerHTML = `
+    <h2>${editing ? '보유 수량 수정' : '보유 종목 추가'}</h2>
+    <div class="grid2">
+      <label class="f"><span>종목 코드</span><input id="h_code" autocapitalize="characters" value="${editing ? esc(h.code) : ''}" ${editing ? 'readonly' : ''} placeholder="예: BBCA"></label>
+      <label class="f"><span>주식 수 (주)</span><input id="h_qty" inputmode="numeric" value="${editing ? fmtInt(h.shares) : ''}" placeholder="1 lot = 100주"></label>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <button class="btn" id="h_cancel" style="flex:1">취소</button>
+      <button class="btn primary" id="h_save" style="flex:2">저장</button>
+    </div>
+    ${editing ? '<button class="btn danger block" id="h_del" style="margin-top:14px">이 종목 지우기</button>' : ''}`;
+  $('#modal').classList.add('open');
+  $('#h_qty').addEventListener('blur', e => { const n = parseIntInput(e.target.value); e.target.value = n === null ? '' : fmtInt(n); });
+  $('#h_cancel').onclick = closeModal;
+  $('#h_save').onclick = () => {
+    const code = $('#h_code').value.trim().toUpperCase(), qty = parseIntInput($('#h_qty').value);
+    if(!code) return toast('종목 코드를 입력하세요');
+    if(!qty) return toast('주식 수를 입력하세요');
+    db.holdings = db.holdings || [];
+    const ex = db.holdings.find(x => x.code === code);
+    if(ex) ex.shares = qty; else db.holdings.push({code, shares:qty});
+    save(); closeModal(); renderHoldings(); toast('저장했어요');
+  };
+  if(editing) $('#h_del').onclick = () => { if(!confirm(`${h.code}를 보유 목록에서 지울까요?`)) return; db.holdings = db.holdings.filter(x => x !== h); save(); closeModal(); renderHoldings(); toast('지웠어요'); };
+}
+// HOTS 보유 엑셀 해석: 종목코드(Code)와 주식 수(Shares, 없으면 Lot×100)만 꺼냄
+function rowsToHoldings(rows){
+  let hi = -1, H = [];
+  for(let i=0;i<Math.min(rows.length,10);i++){
+    const h = (rows[i]||[]).map(normHeader);
+    if(findCol(h,['code','종목코드','kode','stock','saham','종목']) >= 0 && findCol(h,['shares','주식수','보유수량','수량','qty','lembar','lot']) >= 0){ hi = i; H = h; break; }
+  }
+  if(hi < 0) throw new Error('Code / Shares 열을 찾지 못함');
+  const cCode = findCol(H,['code','종목코드','kode','stock','saham','종목']);
+  const cSh = findCol(H,['shares','주식수','보유수량','수량','qty','lembar']);
+  const cLot = findCol(H,['lot']);
+  const map = {};
+  for(const r of rows.slice(hi+1)){
+    if(!r) continue;
+    const code = String(r[cCode] ?? '').trim().toUpperCase();
+    if(!/^[A-Z0-9]{2,6}$/.test(code)) continue;
+    let qty = cSh >= 0 ? parseIntInput(r[cSh]) : null;
+    if(!qty && cLot >= 0){ const lot = parseIntInput(r[cLot]); if(lot) qty = lot * 100; }
+    if(!qty) continue;
+    map[code] = (map[code] || 0) + qty;
+  }
+  return Object.entries(map).map(([code, shares]) => ({code, shares})).sort((a,b)=>a.code.localeCompare(b.code));
+}
+$('#fileHold').addEventListener('change', async e => {
+  const f = e.target.files[0]; e.target.value = ''; if(!f) return;
+  try{
+    const rows = /\.csv$/i.test(f.name) ? parseCSV(await f.text()) : await readXlsxRows(new Uint8Array(await f.arrayBuffer()));
+    const items = rowsToHoldings(rows);
+    if(!items.length) throw new Error('보유 종목 없음');
+    if((db.holdings||[]).length && !confirm(`보유 종목 ${items.length}개를 찾았어요.\n기존 보유 목록 ${db.holdings.length}개를 새 목록으로 바꿀까요?`)) return;
+    db.holdings = items;
+    db.info = Object.assign(db.info || {}, {holdFile:f.name, holdAt:new Date().toISOString()});
+    save(); render();
+    const withSched = items.filter(h => db.schedule.some(s => s.code === h.code)).map(h => h.code);
+    const noSched = items.filter(h => !withSched.includes(h.code)).map(h => h.code);
+    const y = String(new Date().getFullYear());
+    showResult('보유 종목 불러오기 완료', [
+      ['파일', f.name],
+      ['보유 종목', items.length + '개'],
+      ['배당 일정 있음', withSched.length ? withSched.length + '개: ' + withSched.join(', ') : '없음 (배당 일정을 먼저 불러오세요)'],
+      ...(noSched.length ? [['일정 없음', noSched.length + '개: ' + noSched.join(', ')]] : []),
+      ['저장한 항목', '종목코드, 주식 수 (이 폰에만)'],
+      [`${y}년 예상 세전`, rp(expItems(y).reduce((a,x)=>a+x.amt,0))]
+    ], '보유 종목 보기', 'holdings');
+  }catch(err){ console.error(err); alert('보유 종목 파일을 읽지 못했어요.\n첫 줄에 "Code"와 "Shares"(또는 Lot) 열이 있는지 확인해 주세요.\n(' + err.message + ')'); }
+});
 
 /* ================= 설정: 일정 불러오기 / 엑셀 / 백업 ================= */
 function renderSettings(){
@@ -479,7 +641,7 @@ function renderSettings(){
     </div>
     <div class="card">
       <h2>엑셀로 내보내기</h2>
-      <div class="small muted" style="margin-bottom:10px">시트 3개: 전체 내역 / 월별 / 종목별. 파일은 폰의 다운로드 폴더에 저장돼요.</div>
+      <div class="small muted" style="margin-bottom:10px">시트: 전체 내역 / 월별 / 종목별 (+ 보유 종목이 있으면 예상 배당). 파일은 폰의 다운로드 폴더에 저장돼요.</div>
       <button class="btn primary block" id="btnXlsx">엑셀 파일 저장 (.xlsx)</button>
     </div>
     <div class="card">
@@ -487,7 +649,7 @@ function renderSettings(){
       <div class="small muted" style="margin-bottom:10px">모든 데이터는 이 폰의 브라우저 안에만 저장돼요. 브라우저 데이터를 지우거나 폰을 바꾸면 사라지니, 가끔 백업 파일을 저장해 두세요.</div>
       <button class="btn block" id="btnBackup">백업 파일 저장</button>
       <button class="btn block" id="btnRestore">백업 파일 불러오기</button>
-      <div class="small muted">기록 ${db.records.length}건 · 일정 ${db.schedule.length}건</div>
+      <div class="small muted">기록 ${db.records.length}건 · 일정 ${db.schedule.length}건 · 보유 ${(db.holdings||[]).length}종목</div>
     </div>
     <div class="card">
       <h2>데이터 삭제</h2>
@@ -497,15 +659,15 @@ function renderSettings(){
   if($('#btnSchedClear')) $('#btnSchedClear').onclick = () => { if(confirm('불러온 배당 일정을 모두 지울까요? (받은 배당 기록은 남아요)')){ db.schedule = []; db.info = {}; save(); renderSettings(); toast('일정을 지웠어요'); } };
   $('#btnXlsx').onclick = exportXlsx;
   $('#btnBackup').onclick = () => {
-    const data = {app:'idr-dividend', version:1, exportedAt:new Date().toISOString(), records:db.records, schedule:db.schedule, info:db.info||{}};
+    const data = {app:'idr-dividend', version:1, exportedAt:new Date().toISOString(), records:db.records, schedule:db.schedule, holdings:db.holdings||[], info:db.info||{}};
     download(new Blob([JSON.stringify(data, null, 1)], {type:'application/json'}), `배당백업_${todayStr()}.json`);
     toast('백업 파일을 저장했어요');
   };
   $('#btnRestore').onclick = () => $('#fileBackup').click();
   $('#btnWipe').onclick = () => {
-    if(!confirm('기록과 일정을 모두 지울까요? 되돌릴 수 없어요.\n먼저 백업 파일을 저장해 두는 걸 권해요.')) return;
+    if(!confirm('기록, 일정, 보유 종목을 모두 지울까요? 되돌릴 수 없어요.\n먼저 백업 파일을 저장해 두는 걸 권해요.')) return;
     if(!confirm('정말 모두 지울까요?')) return;
-    db = {records:[], schedule:[], info:{}}; save(); renderSettings(); toast('모두 지웠어요');
+    db = {records:[], schedule:[], holdings:[], info:{}}; save(); renderSettings(); toast('모두 지웠어요');
   };
 }
 $('#fileBackup').addEventListener('change', async e => {
@@ -514,8 +676,8 @@ $('#fileBackup').addEventListener('change', async e => {
     const d = JSON.parse(await f.text());
     if(d.app !== 'idr-dividend' || !Array.isArray(d.records)) throw new Error('형식');
     if(!confirm(`백업 파일: 기록 ${d.records.length}건, 일정 ${(d.schedule||[]).length}건\n지금 데이터를 이 백업으로 바꿀까요?`)) return;
-    db = {records:d.records, schedule:d.schedule||[], info:d.info||{}}; save(); render();
-    showResult('백업 불러오기 완료', [['파일', f.name], ['배당 기록', d.records.length + '건'], ['배당 일정', (d.schedule||[]).length + '건']], '기록 보기', 'records');
+    db = {records:d.records, schedule:d.schedule||[], holdings:d.holdings||[], info:d.info||{}}; save(); render();
+    showResult('백업 불러오기 완료', [['파일', f.name], ['배당 기록', d.records.length + '건'], ['배당 일정', (d.schedule||[]).length + '건'], ['보유 종목', (d.holdings||[]).length + '개']], '기록 보기', 'records');
   }catch(err){ alert('백업 파일을 읽지 못했어요. 이 앱에서 저장한 .json 파일인지 확인해 주세요.'); }
 });
 $('#fileSchedule').addEventListener('change', async e => {
@@ -619,8 +781,9 @@ async function unzip(u8){
   for(let k=0;k<count;k++){
     const method = dv.getUint16(p+10,true), csize = dv.getUint32(p+20,true);
     const nlen = dv.getUint16(p+28,true), elen = dv.getUint16(p+30,true), clen = dv.getUint16(p+32,true), off = dv.getUint32(p+42,true);
-    const name = dec.decode(u8.subarray(p+46, p+46+nlen));
-    files[name] = {method, csize, off};
+    // 일부 증권사 프로그램(HOTS 등)은 경로에 \ 를 써서 / 로 맞춤
+    const name = dec.decode(u8.subarray(p+46, p+46+nlen)).replace(/\\/g, '/');
+    if(name) files[name] = {method, csize, off};
     p += 46 + nlen + elen + clen;
   }
   return async name => {
@@ -722,7 +885,7 @@ function buildXlsx(sheets){ // [{name, rows, widths}]
   return zipStore(files);
 }
 function exportXlsx(){
-  if(!db.records.length) return toast('내보낼 기록이 없어요');
+  if(!db.records.length && !(db.holdings||[]).length) return toast('내보낼 기록이 없어요');
   const B = t => ({b:t}), N = n => ({n:Math.round(n)}), NB = n => ({n:Math.round(n), s:5});
   const recs = [...db.records].sort((a,b)=>a.payDate.localeCompare(b.payDate));
   // 1) 전체 내역
@@ -744,10 +907,14 @@ function exportXlsx(){
     rows.forEach((x,i) => s3.push([y, i+1, x.code, x.name, x.n, N(x.net), N(x.tax), N(x.net+x.tax), {n:+(x.net/tot*100).toFixed(1), s:6}]));
     s3.push([]);
   });
+  // 4) 예상 배당 (보유 수량 기준)
+  const s4 = [['지급일','종목코드','종목명','구분','확정/예상','보유수량','주당배당금(Rp)','예상 세전(Rp)'].map(B)];
+  expItems('all').sort((a,b)=>a.payDate.localeCompare(b.payDate)).forEach(x => s4.push([{d:x.payDate}, x.code, x.name || nameFor(x.code), x.type, x.status, N(x.qty), {n:+x.dps||0, s:3}, N(x.amt)]));
   const blob = buildXlsx([
     {name:'전체 내역', rows:s1, widths:[12,10,18,10,14,18,18,16,20,10,14,30]},
     {name:'월별', rows:s2, widths:[8,10,8,16,16,16]},
-    {name:'종목별', rows:s3, widths:[8,6,10,18,6,16,16,16,10]}
+    {name:'종목별', rows:s3, widths:[8,6,10,18,6,16,16,16,10]},
+    ...((db.holdings||[]).length ? [{name:'예상 배당', rows:s4, widths:[12,10,18,22,10,12,14,16]}] : [])
   ]);
   download(blob, `인니배당_${todayStr()}.xlsx`);
   toast('엑셀 파일을 저장했어요');
